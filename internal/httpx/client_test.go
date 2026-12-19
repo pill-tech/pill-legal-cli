@@ -453,3 +453,34 @@ func TestPOSTNeverFollowsRedirect(t *testing.T) {
 		t.Fatalf("303 after POST followed: %v", err)
 	}
 }
+
+func TestGETRetriesOnceAfterConnectionReset(t *testing.T) {
+	var hits int32
+	srv := newTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&hits, 1)
+		if r.URL.Path == "/always" || n == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+			return
+		}
+		w.Write([]byte("ok"))
+	})
+	c := testClient(t, srv, Policy{Hosts: []string{"example.com"}})
+	res, err := c.Get(context.Background(), "https://example.com/flaky", nil)
+	if err != nil || string(res.Body) != "ok" || atomic.LoadInt32(&hits) != 2 {
+		t.Fatalf("retry: %v hits=%d", err, hits)
+	}
+	// A fresh client (no reused keep-alive connection, so net/http adds no
+	// retry of its own) must make exactly two attempts.
+	fresh := testClient(t, srv, Policy{Hosts: []string{"example.com"}})
+	atomic.StoreInt32(&hits, 10)
+	if _, err := fresh.Get(context.Background(), "https://example.com/always", nil); code(err) != "network" || atomic.LoadInt32(&hits) != 12 {
+		t.Fatalf("must retry exactly once: %v hits=%d", err, hits)
+	}
+	post := testClient(t, srv, Policy{Hosts: []string{"example.com"}, PostURLs: []string{"https://example.com/always"}})
+	if _, err := post.Post(context.Background(), "https://example.com/always", []byte("{}"), nil); code(err) != "network" || atomic.LoadInt32(&hits) != 13 {
+		t.Fatalf("POST must not retry: %v hits=%d", err, hits)
+	}
+}

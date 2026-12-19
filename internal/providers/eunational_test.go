@@ -52,8 +52,22 @@ func TestEUNationalGermany(t *testing.T) {
 	f.route("www.gesetze-im-internet.de/gii-toc.xml", fixture{body: []byte(`<?xml version="1.0" encoding="UTF-8"?><items><item><title>Grundgesetz für die Bundesrepublik Deutschland</title><link>http://www.gesetze-im-internet.de/gg/xml.zip</link></item><item><title>Bürgerliches Gesetzbuch</title><link>http://www.gesetze-im-internet.de/bgb/xml.zip</link></item></items>`)})
 	gg := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE dokumente SYSTEM "http://www.gesetze-im-internet.de/dtd/1.01/gii-norm.dtd"><dokumente><norm><metadaten><jurabk>GG</jurabk><langue>Grundgesetz für die Bundesrepublik Deutschland</langue><ausfertigung-datum>1949-05-23</ausfertigung-datum><standangabe><standtyp>Stand</standtyp><standkommentar>Zuletzt geändert durch Art. 1 G v. 20.12.2026</standkommentar></standangabe></metadaten></norm><norm><metadaten><jurabk>GG</jurabk><enbez>Art 1</enbez></metadaten><textdaten><text><Content><P>(1) Die Würde des Menschen ist unantastbar.</P></Content></text><fussnoten><Content><P>Editorial footnote</P></Content></fussnoten></textdaten></norm></dokumente>`
 	f.route("www.gesetze-im-internet.de/gg/xml.zip", fixture{body: mkZip(t, map[string][]byte{"BJNR000010949.xml": []byte(gg)})})
+	var rii strings.Builder
+	rii.WriteString(`<?xml version="1.0" encoding="UTF-8"?><items>`)
+	for i := 1; i <= 5; i++ {
+		rii.WriteString(`<item><gericht>BGH</gericht><aktenzeichen>AZ ` + string(rune('0'+i)) + `</aktenzeichen></item>`)
+	}
+	rii.WriteString(`</items>`)
+	f.route("www.rechtsprechung-im-internet.de/rii-toc.xml", fixture{body: []byte(rii.String())})
 	rt := f.runtime()
-	env, err := run(t, rt, "eu-national", "search", "--country", "de", "grundgesetz")
+	env, err := run(t, rt, "eu-national", "list", "--country", "de", "--limit", "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustJSON(dataMap(t, env)["results"]); got != `[{"court":"BGH","date":"","docket":"AZ 5","link":"","modified":""},{"court":"BGH","date":"","docket":"AZ 4","link":"","modified":""}]` || dataMap(t, env)["total"].(float64) != 5 {
+		t.Fatalf("court index newest-first: %s", got)
+	}
+	env, err = run(t, rt, "eu-national", "search", "--country", "de", "grundgesetz")
 	if err != nil {
 		t.Fatal(err)
 	}

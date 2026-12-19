@@ -96,6 +96,13 @@ type Error struct {
 	Status     int
 	RetryAfter time.Duration
 	URL        string
+	retryable  bool // connection reset/closed before any response
+}
+
+// transient reports connection resets and premature closes.
+func transient(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNABORTED)
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -277,6 +284,17 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, hdr
 		return nil, err
 	}
 	resp, err := c.roundTrip(ctx, method, u, body, hdr)
+	// One spaced retry for a GET whose connection was reset or closed before
+	// a response arrived. Never for POST, and never for an HTTP status: 403,
+	// 429, challenges and empty 202 still fail closed.
+	var ne *Error
+	if method == http.MethodGet && resp == nil && errors.As(err, &ne) && ne.retryable {
+		release(0)
+		if release, err = c.lim.acquire(ctx, origin); err != nil {
+			return nil, err
+		}
+		resp, err = c.roundTrip(ctx, method, u, body, hdr)
+	}
 	var ra time.Duration
 	quota := false
 	if resp != nil {
@@ -319,7 +337,7 @@ func (c *Client) roundTrip(ctx context.Context, method string, u *url.URL, body 
 		if errors.As(err, &pe) {
 			return nil, pe
 		}
-		return nil, &Error{Code: "network", Message: scrub(err.Error()), URL: u.Redacted()}
+		return nil, &Error{Code: "network", Message: scrub(err.Error()), URL: u.Redacted(), retryable: transient(err)}
 	}
 	defer res.Body.Close()
 	if res.Request != nil && res.Request.URL != nil {
@@ -329,6 +347,10 @@ func (c *Client) roundTrip(ctx context.Context, method string, u *url.URL, body 
 	}
 	raw, err := readCapped(res.Body, MaxCompressedBytes)
 	if err != nil {
+		var re *Error
+		if errors.As(err, &re) && re.Code == "network" {
+			re.retryable = true // body cut off mid-transfer
+		}
 		return nil, err
 	}
 	data := raw
@@ -349,7 +371,7 @@ func (c *Client) roundTrip(ctx context.Context, method string, u *url.URL, body 
 func readCapped(r io.Reader, max int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
-		return nil, &Error{Code: "network", Message: "reading body: " + scrub(err.Error())}
+		return nil, &Error{Code: "network", Message: "reading body: " + scrub(err.Error()), retryable: transient(err)}
 	}
 	if int64(len(b)) > max {
 		return nil, &Error{Code: "too_large", Message: fmt.Sprintf("response exceeds %d bytes", max)}

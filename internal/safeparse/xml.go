@@ -294,3 +294,91 @@ func (n *Node) TextWith(o TextOptions) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// StreamElements walks a large document without building its full tree: it
+// materialises only elements named name (each subtree capped by depth and
+// MaxXMLNodes) and passes them to fn. Strict mode and the no-entity rules of
+// NewDecoder apply. fn returning false stops the walk.
+func StreamElements(data []byte, name string, fn func(*Node) bool) error {
+	if len(data) > MaxXMLBytes {
+		return ErrLimit
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	d := NewDecoder(bytes.NewReader(data))
+	depth := 0
+	var cur *Node
+	var root *Node
+	nodes := 0
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			if depth != 0 {
+				return errors.New("safeparse: xml: truncated document")
+			}
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("safeparse: xml: %v", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth > MaxXMLDepth {
+				return fmt.Errorf("%w: xml depth", ErrLimit)
+			}
+			if cur == nil && t.Name.Local != name {
+				continue
+			}
+			nodes++
+			if nodes > MaxXMLNodes {
+				return fmt.Errorf("%w: xml nodes in one element", ErrLimit)
+			}
+			n := &Node{Name: t.Name.Local, Space: t.Name.Space, Parent: cur}
+			if len(t.Attr) > 0 {
+				n.Attr = make(map[string]string, len(t.Attr))
+				for _, a := range t.Attr {
+					n.Attr[a.Name.Local] = a.Value
+				}
+			}
+			if cur == nil {
+				root = n
+			} else {
+				cur.Children = append(cur.Children, n)
+			}
+			cur = n
+		case xml.EndElement:
+			depth--
+			if cur == nil {
+				continue
+			}
+			var b strings.Builder
+			for _, c := range cur.Children {
+				if c.Name == TextNode {
+					b.WriteString(c.Text)
+				}
+			}
+			cur.Text = b.String()
+			if cur == root {
+				done := root
+				cur, root, nodes = nil, nil, 0
+				if !fn(done) {
+					return nil
+				}
+				continue
+			}
+			cur = cur.Parent
+		case xml.CharData:
+			if cur != nil && len(t) > 0 {
+				nodes++
+				if nodes > MaxXMLNodes {
+					return fmt.Errorf("%w: xml nodes in one element", ErrLimit)
+				}
+				cur.Children = append(cur.Children, &Node{Name: TextNode, Text: string(t), Parent: cur})
+			}
+		case xml.Directive:
+			if bytes.Contains(bytes.ToUpper(t), []byte("ENTITY")) {
+				return errors.New("safeparse: xml: entity declarations refused")
+			}
+		}
+	}
+}

@@ -207,3 +207,30 @@ func TestXLSXCellCap(t *testing.T) {
 		t.Fatalf("huge row index not capped: %v", err)
 	}
 }
+
+func TestStreamElements(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><items>`)
+	for i := 0; i < 1200; i++ {
+		fmt.Fprintf(&b, `<item><gericht>BGH</gericht><aktenzeichen>X %d</aktenzeichen><n><deep>%d</deep></n></item>`, i, i)
+	}
+	b.WriteString(`</items>`)
+	var got []string
+	err := StreamElements([]byte(b.String()), "item", func(n *Node) bool {
+		got = append(got, n.FindText("aktenzeichen"))
+		return true
+	})
+	if err != nil || len(got) != 1200 || got[1199] != "X 1199" {
+		t.Fatalf("%v %d", err, len(got))
+	}
+	n := 0
+	StreamElements([]byte(b.String()), "item", func(*Node) bool { n++; return n < 3 })
+	if n != 3 {
+		t.Fatal("early stop ignored")
+	}
+	for _, bad := range []string{`<!DOCTYPE r [<!ENTITY x "y">]><items><item>&x;</item></items>`, `<items><item>`, `<items><item>&nbsp;</item></items>`} {
+		if err := StreamElements([]byte(bad), "item", func(*Node) bool { return true }); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

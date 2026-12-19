@@ -77,11 +77,14 @@ file can add a host.
   the lock before waiting or sending. `Retry-After` (and GitHub's
   `X-RateLimit-Reset` on an exhausted quota) is honored and capped at one
   hour; HTTP 403, 429, bot challenges and empty 202 responses fail closed with
-  no retry or bypass. Interrupt, SIGTERM and SIGHUP cancel cleanly.
+  no retry or bypass. The only retry is a single, rate-limited repeat of a GET
+  whose connection was reset or closed before a response arrived (never a
+  POST, never an HTTP status). Interrupt, SIGTERM and SIGHUP cancel cleanly.
 - **Parser caps.** Responses ≤ 64 MiB on the wire and ≤ 128 MiB after gzip,
   with a 200× expansion-ratio guard. ZIP archives: ≤ 2,000 entries,
   ≤ 128 MiB expanded in total, ratio guard per entry, path-traversal names
-  refused. XML: Go `encoding/xml` in strict mode with no entity map (no DTD
+  refused. XML: Go `encoding/xml` in strict mode (≤ 1,000,000 nodes; the large
+  German court index is streamed element by element under the same rules) with no entity map (no DTD
   fetching, no external or custom entities, `<!ENTITY>` declarations refused),
   depth ≤ 256. XLSX: only workbook, relationships, shared strings and
   worksheet XML are read; formulas are never evaluated and macros are never

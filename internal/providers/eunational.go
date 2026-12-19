@@ -291,16 +291,12 @@ func deSearch(ctx context.Context, rt *Runtime, c *euCountry, q string, limit in
 	if err != nil {
 		return nil, err
 	}
-	root, err := safeparse.ParseXML(data)
-	if err != nil {
-		return nil, parsef("germany toc: %v", err)
-	}
 	lq := strings.ToLower(q)
 	items := []map[string]string{}
-	for _, it := range root.FindAll("item", 0) {
+	err = safeparse.StreamElements(data, "item", func(it *safeparse.Node) bool {
 		title := it.Child("title").AllText()
 		if !strings.Contains(strings.ToLower(title), lq) {
-			continue
+			return true
 		}
 		link := strings.TrimSpace(it.Child("link").AllText())
 		abbr := ""
@@ -308,9 +304,10 @@ func deSearch(ctx context.Context, rt *Runtime, c *euCountry, q string, limit in
 			abbr = m[1]
 		}
 		items = append(items, map[string]string{"title": title, "abbreviation": abbr, "xml_zip": "https://www.gesetze-im-internet.de/" + abbr + "/xml.zip"})
-		if len(items) >= limit {
-			break
-		}
+		return len(items) < limit
+	})
+	if err != nil {
+		return nil, parsef("germany toc: %v", err)
 	}
 	env := c.env("statute_search", "https://www.gesetze-im-internet.de/", "", map[string]any{"query": q, "results": items, "toc_fetched_at": meta.FetchedAt})
 	return env, nil
@@ -400,18 +397,33 @@ func deCourts(ctx context.Context, rt *Runtime, c *euCountry, limit int) (*envel
 	if err != nil {
 		return nil, err
 	}
-	root, err := safeparse.ParseXML(data)
+	// The federal court index is large (well over a million XML nodes), so
+	// stream it and keep only the newest `limit` entries in a ring.
+	ring := make([]map[string]string, 0, limit)
+	total := 0
+	err = safeparse.StreamElements(data, "item", func(it *safeparse.Node) bool {
+		e := map[string]string{"court": it.FindText("gericht"), "date": it.FindText("entsch-datum"),
+			"docket": it.FindText("aktenzeichen"), "link": it.FindText("link"), "modified": it.FindText("modified")}
+		if len(ring) < limit {
+			ring = append(ring, e)
+		} else {
+			ring[total%limit] = e
+		}
+		total++
+		return true
+	})
 	if err != nil {
 		return nil, parsef("germany rii toc: %v", err)
 	}
-	all := root.FindAll("item", 0)
 	items := []map[string]string{}
-	for i := len(all) - 1; i >= 0 && len(items) < limit; i-- {
-		it := all[i]
-		items = append(items, map[string]string{"court": it.FindText("gericht"), "date": it.FindText("entsch-datum"),
-			"docket": it.FindText("aktenzeichen"), "link": it.FindText("link"), "modified": it.FindText("modified")})
+	for i := 0; i < len(ring); i++ { // newest first
+		idx := (total - 1 - i) % limit
+		if len(ring) < limit {
+			idx = len(ring) - 1 - i
+		}
+		items = append(items, ring[idx])
 	}
-	env := c.env("court_decision_index", "https://www.rechtsprechung-im-internet.de/", "", map[string]any{"total": len(all), "results": items, "toc_fetched_at": meta.FetchedAt})
+	env := c.env("court_decision_index", "https://www.rechtsprechung-im-internet.de/", "", map[string]any{"total": total, "results": items, "toc_fetched_at": meta.FetchedAt})
 	env.Caveats = append(env.Caveats, "Federal court decision index for discovery only; decision bodies are not retrieved.")
 	return env, nil
 }
