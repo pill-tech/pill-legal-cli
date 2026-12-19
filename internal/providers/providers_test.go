@@ -186,8 +186,11 @@ func TestAustralia(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, _ := url.ParseQuery(f.reqs()[1].Query)
-	if q.Get("$filter") != "contains(name,'O''Privacy')" {
+	if q.Get("$filter") != "contains(name,'O''Privacy')" || q.Get("$top") != "10" {
 		t.Fatalf("odata literal not escaped: %q", q.Get("$filter"))
+	}
+	if got := auSearchURL("Privacy Act & x", 3); got != "https://api.prod.legislation.gov.au/v1/titles?$filter=contains(name,'Privacy%20Act%20%26%20x')&$top=3" {
+		t.Fatalf("search url %s", got)
 	}
 	if _, err := run(t, rt, "australia", "search", "x;$top=1000"); !isUsage(err) {
 		t.Fatal("odata injection accepted")

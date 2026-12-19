@@ -101,11 +101,8 @@ func auSearch(ctx context.Context, rt *Runtime, a Args) (*envelope.Envelope, err
 	if err != nil {
 		return nil, err
 	}
-	v := url.Values{}
-	v.Set("$filter", "contains(name,'"+strings.ReplaceAll(q, "'", "''")+"')")
-	v.Set("$top", itoa(limit))
 	c := rt.Client("australia", auPolicy)
-	res, err := c.Get(ctx, buildURL(auBase, []string{"titles"}, v), map[string]string{"Accept": "application/json"})
+	res, err := c.Get(ctx, auSearchURL(q, limit), map[string]string{"Accept": "application/json"})
 	if err != nil {
 		return nil, err
 	}
@@ -120,4 +117,13 @@ func auSearch(ctx context.Context, rt *Runtime, a Args) (*envelope.Envelope, err
 		items = append(items, auSummary(t))
 	}
 	return auEnv("title_search", "https://www.legislation.gov.au/", "", map[string]any{"query": q, "results": items}), nil
+}
+
+// auSearchURL renders the OData query in the form verified against the live
+// API: literal $ keys and OData punctuation, with the (regex-restricted)
+// term percent-encoded and single quotes doubled per OData literal rules.
+func auSearchURL(q string, limit int) string {
+	lit := strings.ReplaceAll(q, "'", "''")
+	esc := strings.NewReplacer("+", "%20", "%27", "'").Replace(url.QueryEscape(lit))
+	return auBase + "/titles?$filter=contains(name,'" + esc + "')&$top=" + itoa(limit)
 }
