@@ -102,6 +102,8 @@ func TestEUNationalSpain(t *testing.T) {
 
 func TestEUNationalSweden(t *testing.T) {
 	f := newFakeNet(t)
+	f.route("data.riksdagen.se/dokumentstatus/sfs-2026-2163.json", fixture{ctype: "application/json", body: []byte(
+		`{"dokumentstatus":{"dokument":{"dok_id":"sfs-2026-2163","beteckning":"2026:2163","titel":"Lag (2026:2163) om domstolar och domare","datum":"2026-12-17","organ":"Justitiedepartementet DÅ","subtyp":"sfst"}}}`)})
 	f.file("data.riksdagen.se/dokumentlista/", "se_list.body", "application/json")
 	f.route("data.riksdagen.se/dokument/sfs-2026-2163.text", fixture{body: []byte("Lag (2026:2163) om domstolar och domare\r\n1 § Denna lag ...")})
 	rt := f.runtime()
@@ -114,6 +116,10 @@ func TestEUNationalSweden(t *testing.T) {
 	}
 	if _, err := run(t, rt, "eu-national", "get", "--country", "se", "2026-2163"); !isUsage(err) {
 		t.Fatal("bad SFS accepted")
+	}
+	env, err = run(t, rt, "eu-national", "search", "--country", "se", "domstolar")
+	if err != nil || len(dataMap(t, env)["results"].([]any)) != 1 {
+		t.Fatalf("sweden search %v", err)
 	}
 }
 

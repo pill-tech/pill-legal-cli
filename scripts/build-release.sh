@@ -2,6 +2,7 @@
 # Build the five static release archives and SHA256SUMS.txt.
 # Usage: scripts/build-release.sh <version-without-v> <out-dir>
 set -euo pipefail
+export LC_ALL=C
 VERSION="${1:?version}"
 OUT="${2:?out dir}"
 case "$VERSION" in v*) echo "pass the version without the leading v" >&2; exit 2;; esac

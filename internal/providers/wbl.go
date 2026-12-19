@@ -117,6 +117,7 @@ func wblWorkbook(ctx context.Context, rt *Runtime) (*safeparse.XLSX, *cache.Meta
 type wblTable struct {
 	header []string
 	rows   [][]string
+	year   string
 }
 
 // wblSheet finds the header row (first cell "Economy") and the data rows.
@@ -133,6 +134,7 @@ func wblSheet(x *safeparse.XLSX, name string) (*wblTable, error) {
 					t.rows = append(t.rows, d)
 				}
 			}
+			t.latestEdition()
 			if len(t.rows) == 0 {
 				return nil, parsef("wbl: sheet %q has no economies", name)
 			}
@@ -140,6 +142,32 @@ func wblSheet(x *safeparse.XLSX, name string) (*wblTable, error) {
 		}
 	}
 	return nil, parsef("wbl: no header row in sheet %q", name)
+}
+
+// latestEdition keeps only rows from the newest Report Year: the workbook
+// carries several editions' scores for each economy.
+func (t *wblTable) latestEdition() {
+	ry := t.col("Report Year")
+	if ry < 0 {
+		return
+	}
+	max := ""
+	for _, r := range t.rows {
+		if y := cell(r, ry); len(y) == 4 && y > max {
+			max = y
+		}
+	}
+	if max == "" {
+		return
+	}
+	var keep [][]string
+	for _, r := range t.rows {
+		if cell(r, ry) == max {
+			keep = append(keep, r)
+		}
+	}
+	t.rows = keep
+	t.year = max
 }
 
 func (t *wblTable) col(name string) int {
@@ -172,7 +200,10 @@ func wblEconomies(ctx context.Context, rt *Runtime, a Args) (*envelope.Envelope,
 	for _, r := range t.rows {
 		out = append(out, map[string]string{"economy": cell(r, 0), "code": cell(r, ci), "region": cell(r, rg), "income_group": cell(r, ig)})
 	}
-	env := wblEnvelope("comparative_indicator_list", map[string]any{"count": len(out), "economies": out, "workbook_sha256": meta.SHA256})
+	env := wblEnvelope("comparative_indicator_list", map[string]any{"count": len(out), "report_year": t.year, "economies": out, "workbook_sha256": meta.SHA256})
+	if t.year != "" {
+		env.Version = "WBL " + t.year + " edition"
+	}
 	return env, nil
 }
 

@@ -263,7 +263,8 @@ func atGet(ctx context.Context, rt *Runtime, c *euCountry, id string, _ Args) (*
 	if err != nil {
 		return nil, err
 	}
-	text := root.TextWith(safeparse.TextOptions{Skip: map[string]bool{"metadaten": true},
+	// kzinhalt/fzinhalt are the printed page header and footer.
+	text := root.TextWith(safeparse.TextOptions{Skip: map[string]bool{"metadaten": true, "kzinhalt": true, "fzinhalt": true},
 		Block: map[string]bool{"absatz": true, "ueberschrift": true, "abs": true, "p": true, "liste": true, "aufzaehlung": true}})
 	if text == "" {
 		return nil, parsef("austria: document %s has no text", id)
@@ -595,28 +596,21 @@ func seGet(ctx context.Context, rt *Runtime, c *euCountry, sfs string, _ Args) (
 	if m == nil {
 		return nil, usagef("SFS number must look like 2018:218")
 	}
-	v := url.Values{}
-	v.Set("bet", sfs)
-	v.Set("sz", "5")
-	docs, _, err := seList(ctx, rt, c, v)
-	if err != nil {
+	id := "sfs-" + m[1] + "-" + m[2]
+	cl := c.client(rt)
+	var status struct {
+		Dokumentstatus struct {
+			Dokument seDoc `json:"dokument"`
+		} `json:"dokumentstatus"`
+	}
+	if err := getJSON(ctx, cl, buildURL("https://data.riksdagen.se/dokumentstatus", []string{id + ".json"}, nil), "sweden", &status); err != nil {
 		return nil, err
 	}
-	var doc *seDoc
-	for i := range docs {
-		if docs[i].Beteckning == sfs {
-			doc = &docs[i]
-			break
-		}
+	doc := status.Dokumentstatus.Dokument
+	if doc.DokID != id || doc.Beteckning != sfs {
+		return nil, notFoundf("sweden: SFS %s not found (got %q)", sfs, doc.Beteckning)
 	}
-	if doc == nil {
-		return nil, notFoundf("sweden: SFS %s not found", sfs)
-	}
-	id := "sfs-" + m[1] + "-" + m[2]
-	if doc.DokID != id {
-		return nil, parsef("sweden: unexpected document id %q for SFS %s", doc.DokID, sfs)
-	}
-	res, err := c.client(rt).Get(ctx, buildURL("https://data.riksdagen.se/dokument", []string{id + ".text"}, nil), nil)
+	res, err := cl.Get(ctx, buildURL("https://data.riksdagen.se/dokument", []string{id + ".text"}, nil), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -627,8 +621,7 @@ func seGet(ctx context.Context, rt *Runtime, c *euCountry, sfs string, _ Args) (
 	env := c.env("statute", "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_"+id+"/", "SFS "+sfs, nil)
 	env.Version = doc.Undertitel
 	env.EffectiveDate = doc.Datum
-	d := map[string]any{"metadata": doc.summary(), "text": clip(text, &env.Caveats, "text")}
-	env.Data = d
+	env.Data = map[string]any{"metadata": doc.summary(), "text": clip(text, &env.Caveats, "text")}
 	return env, nil
 }
 

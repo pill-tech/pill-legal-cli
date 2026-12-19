@@ -63,7 +63,7 @@ func TestGLEIF(t *testing.T) {
 
 func TestEurLexInjectionRejected(t *testing.T) {
 	rt := newFakeNet(t).runtime()
-	for _, c := range []string{`32016R0679") } SELECT * WHERE { ?s ?p ?o`, "32016R0679 ", "DROP", "3201R0679"} {
+	for _, c := range []string{`32016R0679") } SELECT * WHERE { ?s ?p ?o`, "32016R0679;", "DROP", "3201R0679"} {
 		if _, err := run(t, rt, "eur-lex", "celex", c); !isUsage(err) {
 			t.Errorf("celex %q accepted: %v", c, err)
 		}
@@ -366,7 +366,8 @@ func TestWBL(t *testing.T) {
 	n := func(ref, v string) string { return `<c r="` + ref + `"><v>` + v + `</v></c>` }
 	sheet := `<worksheet><sheetData>` + row("1", `<c r="A1" t="inlineStr"><is><t>Title</t></is></c>`) +
 		row("3", s("A3", "0"), s("B3", "1"), s("C3", "2"), s("D3", "3"), s("E3", "4"), s("F3", "5"), s("G3", "10")) +
-		row("4", s("A4", "6"), s("B4", "7"), s("C4", "8"), s("D4", "9"), n("E4", "2026"), n("F4", "81.25"), `<c r="G4" t="str"><f>A1</f><v>Art. 5</v></c>`) + `</sheetData></worksheet>`
+		row("4", s("A4", "6"), s("B4", "7"), s("C4", "8"), s("D4", "9"), n("E4", "2026"), n("F4", "81.25"), `<c r="G4" t="str"><f>A1</f><v>Art. 5</v></c>`) +
+		row("5", s("A5", "6"), s("B5", "7"), s("C5", "8"), s("D5", "9"), n("E5", "2024"), n("F5", "70"), `<c r="G5" t="str"><v>old</v></c>`) + `</sheetData></worksheet>`
 	files := map[string][]byte{
 		"xl/workbook.xml":            []byte(`<workbook xmlns:r="r"><sheets><sheet name="About" sheetId="1" r:id="rId1"/><sheet name="WBL Economy Scores" sheetId="2" r:id="rId2"/><sheet name="1. Safety" sheetId="3" r:id="rId3"/></sheets></workbook>`),
 		"xl/_rels/workbook.xml.rels": []byte(`<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>`),
@@ -395,8 +396,9 @@ func TestWBL(t *testing.T) {
 	if _, err := run(t, rt, "wbl", "score", "Kenya", "--topic", "safety"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run(t, rt, "wbl", "economies"); err != nil {
-		t.Fatal(err)
+	env, err = run(t, rt, "wbl", "economies")
+	if err != nil || dataMap(t, env)["count"].(float64) != 1 {
+		t.Fatalf("economies must list only the latest edition: %v %+v", err, env)
 	}
 	if n := len(f.reqs()); n != 1 {
 		t.Fatalf("workbook should be fetched once and cached, got %d", n)

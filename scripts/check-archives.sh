@@ -2,6 +2,7 @@
 # Verify archive names, layout and checksums produced by build-release.sh.
 # Usage: scripts/check-archives.sh <version-without-v> <out-dir>
 set -euo pipefail
+export LC_ALL=C
 VERSION="${1:?version}"
 OUT="${2:?out dir}"
 cd "$OUT"
