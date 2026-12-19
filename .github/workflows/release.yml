@@ -1,0 +1,51 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Tag matches version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          SRC="$(sed -n 's/^var version = "\(.*\)"$/\1/p' cmd/pill-legal/main.go)"
+          if [ "v${SRC}" != "${TAG}" ]; then
+            echo "tag ${TAG} does not match source version v${SRC}" >&2; exit 1
+          fi
+          echo "version=${SRC}" >> "$GITHUB_OUTPUT"
+      - name: Zero third-party modules
+        run: |
+          if grep -Eq '^\s*require' go.mod || [ -e go.sum ]; then
+            echo "go.mod must not require any module" >&2; exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Build archives
+        run: |
+          scripts/build-release.sh "${{ steps.version.outputs.version }}" dist
+          scripts/check-archives.sh "${{ steps.version.outputs.version }}" dist
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "pill-legal $TAG" \
+            --notes "Static read-only builds of pill-legal $TAG. Verify downloads against SHA256SUMS.txt." \
+            dist/pill-legal-"$TAG"-*.tar.gz dist/pill-legal-"$TAG"-windows-x86_64.zip dist/SHA256SUMS.txt
