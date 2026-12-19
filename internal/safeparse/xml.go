@@ -13,7 +13,7 @@ import (
 const (
 	MaxXMLBytes = 128 << 20
 	MaxXMLDepth = 256
-	MaxXMLNodes = 4_000_000
+	MaxXMLNodes = 1_000_000
 )
 
 // TextNode is the Name of character-data children, kept in document order.
@@ -252,6 +252,9 @@ type TextOptions struct {
 	Skip map[string]bool
 	// Block elements get a newline before them.
 	Block map[string]bool
+	// After maps elements to text written after their content (e.g. a
+	// space after an enumerator label).
+	After map[string]string
 }
 
 // TextWith extracts text in document order honoring opts. Whitespace runs
@@ -280,6 +283,7 @@ func (n *Node) TextWith(o TextOptions) string {
 		for _, c := range x.Children {
 			walk(c)
 		}
+		b.WriteString(o.After[x.Name])
 	}
 	walk(n)
 	var lines []string

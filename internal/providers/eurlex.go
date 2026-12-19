@@ -19,9 +19,13 @@ const eurlexRights = "© European Union, https://eur-lex.europa.eu. Reuse author
 var (
 	celexRE      = regexp.MustCompile(`^[0-9CE][0-9]{4}[A-Z]{1,2}[0-9]{4}(?:[A-Z]?\([0-9]{2}\))?$`)
 	sparqlTermRE = regexp.MustCompile(`^[\p{L}\p{N} .,'’()/-]{3,120}$`)
-	euLangs      = map[string]bool{"BUL": true, "CES": true, "DAN": true, "DEU": true, "ELL": true, "ENG": true, "EST": true, "FIN": true,
-		"FRA": true, "GLE": true, "HRV": true, "HUN": true, "ITA": true, "LAV": true, "LIT": true, "MLT": true, "NLD": true,
-		"POL": true, "POR": true, "RON": true, "SLK": true, "SLV": true, "SPA": true, "SWE": true}
+	// euLangs maps the 24 EU official languages from the ISO 639-2/B codes
+	// CELLAR uses to ISO 639-1 (EUR-Lex URLs take them upper-case).
+	euLangs = map[string]string{
+		"BUL": "bg", "CES": "cs", "DAN": "da", "DEU": "de", "ELL": "el", "ENG": "en", "EST": "et", "FIN": "fi",
+		"FRA": "fr", "GLE": "ga", "HRV": "hr", "HUN": "hu", "ITA": "it", "LAV": "lv", "LIT": "lt", "MLT": "mt",
+		"NLD": "nl", "POL": "pl", "POR": "pt", "RON": "ro", "SLK": "sk", "SLV": "sl", "SPA": "es", "SWE": "sv",
+	}
 )
 
 func eurlexCommands() []Command {
@@ -40,7 +44,7 @@ func sparqlLiteral(s string) string {
 
 func eurlexLang(a Args) (string, error) {
 	l := strings.ToUpper(a.Flag("lang", "ENG"))
-	if !euLangs[l] {
+	if _, ok := euLangs[l]; !ok {
 		return "", usagef("--lang must be an EU language code such as ENG, FRA, DEU")
 	}
 	return l, nil
@@ -97,7 +101,7 @@ func runSPARQL(ctx context.Context, rt *Runtime, q string) (*sparqlResult, error
 func eurlexEnv(kind, celex, lang string, data any) *envelope.Envelope {
 	official := "https://eur-lex.europa.eu/"
 	if celex != "" {
-		official = "https://eur-lex.europa.eu/legal-content/" + strings.ToUpper(lang[:2]) + "/TXT/?uri=CELEX:" + url.QueryEscape(celex)
+		official = "https://eur-lex.europa.eu/legal-content/" + strings.ToUpper(euLangs[lang]) + "/TXT/?uri=CELEX:" + url.QueryEscape(celex)
 	}
 	cit := ""
 	if celex != "" {
@@ -105,7 +109,7 @@ func eurlexEnv(kind, celex, lang string, data any) *envelope.Envelope {
 	}
 	return &envelope.Envelope{
 		Country: "EU", Authority: "Publications Office of the European Union (CELLAR)", Kind: kind,
-		OfficialURL: official, Language: strings.ToLower(lang), Citation: cit, RightsNotice: eurlexRights,
+		OfficialURL: official, Language: euLangs[lang], Citation: cit, RightsNotice: eurlexRights,
 		Caveats: []string{"EU law only; this does not provide the domestic law of any member state.",
 			"Metadata from CELLAR; consult the Official Journal for the authentic text."},
 		Data: data,

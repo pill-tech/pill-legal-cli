@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,11 +47,11 @@ var keyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,80}$`)
 // Open creates (0700) and returns the store.
 func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot create cache dir %s (set XDG_CACHE_HOME to a writable directory): %w", root, err)
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(root, 0o700); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("cannot set 0700 on cache dir %s: %w", root, err)
 		}
 	}
 	return &Store{root: root}, nil

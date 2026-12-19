@@ -88,6 +88,9 @@ ROWS = [
     ("japan elm", False, ["japan", "get", "345AC0000000048", "--elm", "Article_13"], [("data.text", *CONTAINS("第十三条"))]),
     ("japan search", False, ["japan", "search", "著作権", "--limit", "2"], [("data.results.0.law_id", *NONEMPTY)]),
     ("korea article", False, ["korea", "article", "61603", "--jo", "1", "--ef-yd", "19880225"], [("data.result", *NONEMPTY)]),
+    ("canada section enumerators", False, ["canada", "get", "C-46", "--section", "2"], [("data.text", *CONTAINS("(a)"))]),
+    ("eur-lex lang EST", False, ["eur-lex", "celex", "32016R0679", "--lang", "EST"],
+     [("official_url", *CONTAINS("/ET/")), ("language", *EQ("et"))]),
     ("taiwan search", False, ["taiwan", "search", "憲法", "--limit", "3"], [("data.results.0.name", *NONEMPTY)]),
 ]
 

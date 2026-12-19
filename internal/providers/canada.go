@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
@@ -31,9 +32,26 @@ func canadaCommands() []Command {
 		MinArgs: 1, MaxArgs: 1, Flags: []string{"lang", "section", "revision"}, Run: canadaGet}}
 }
 
+// caTextOpts keeps nested enumerator labels ((1), (a), (i)) inline before
+// their text; sectionText drops only the section's own number label.
 var caTextOpts = safeparse.TextOptions{
-	Skip:  map[string]bool{"HistoricalNote": true, "MarginalNote": true, "Label": true},
-	Block: map[string]bool{"Subsection": true, "Paragraph": true, "Subparagraph": true, "Clause": true, "Definition": true, "Text": true},
+	Skip:  map[string]bool{"HistoricalNote": true, "MarginalNote": true},
+	Block: map[string]bool{"Subsection": true, "Paragraph": true, "Subparagraph": true, "Clause": true, "Subclause": true, "Definition": true, "ContinuedSectionSubsection": true, "ContinuedParagraph": true},
+	After: map[string]string{"Label": " "},
+}
+
+// sectionText renders a <Section> without its direct <Label> (the section
+// number, already reported separately) but with every nested label.
+func sectionText(s *safeparse.Node) string {
+	cp := *s
+	cp.Children = nil
+	for _, c := range s.Children {
+		if c.Name == "Label" || c.Name == "MarginalNote" {
+			continue
+		}
+		cp.Children = append(cp.Children, c)
+	}
+	return cp.TextWith(caTextOpts)
 }
 
 func canadaGet(ctx context.Context, rt *Runtime, a Args) (*envelope.Envelope, error) {
@@ -60,6 +78,12 @@ func canadaGet(ctx context.Context, rt *Runtime, a Args) (*envelope.Envelope, er
 		v.Set("per_page", "1")
 		res, err := c.Get(ctx, buildURL(caRepoAPI, []string{"commits"}, v), map[string]string{"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
 		if err != nil {
+			var he *httpx.Error
+			if errors.As(err, &he) && he.Code == "rate_limited" {
+				e := *he
+				e.Message += "; pass --revision <40-char commit sha> to skip the GitHub API commit lookup"
+				return nil, &e
+			}
 			return nil, err
 		}
 		var commits []struct {
@@ -116,7 +140,7 @@ func canadaGet(ctx context.Context, rt *Runtime, a Args) (*envelope.Envelope, er
 			if strings.TrimSpace(s.Child("Label").AllText()) == sec {
 				data["section"] = sec
 				data["marginal_note"] = s.Child("MarginalNote").AllText()
-				data["text"] = clip(s.TextWith(caTextOpts), &env.Caveats, "text")
+				data["text"] = clip(sectionText(s), &env.Caveats, "text")
 				env.Kind = "statute_section"
 				env.Citation += ", s " + sec
 				if d := s.Attr["inforce-start-date"]; d != "" {

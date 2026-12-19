@@ -78,6 +78,21 @@ func TestEurLexInjectionRejected(t *testing.T) {
 	}
 }
 
+func TestEurLexLanguageMap(t *testing.T) {
+	want := map[string]string{"BUL": "bg", "CES": "cs", "DAN": "da", "DEU": "de", "ELL": "el", "ENG": "en", "EST": "et", "FIN": "fi",
+		"FRA": "fr", "GLE": "ga", "HRV": "hr", "HUN": "hu", "ITA": "it", "LAV": "lv", "LIT": "lt", "MLT": "mt",
+		"NLD": "nl", "POL": "pl", "POR": "pt", "RON": "ro", "SLK": "sk", "SLV": "sl", "SPA": "es", "SWE": "sv"}
+	if len(euLangs) != 24 {
+		t.Fatalf("%d languages", len(euLangs))
+	}
+	for iso3, iso1 := range want {
+		env := eurlexEnv("eu_act", "32016R0679", iso3, nil)
+		if env.Language != iso1 || !strings.Contains(env.OfficialURL, "/legal-content/"+strings.ToUpper(iso1)+"/TXT/") {
+			t.Errorf("%s -> %s %s", iso3, env.Language, env.OfficialURL)
+		}
+	}
+}
+
 func TestSPARQLQueryShape(t *testing.T) {
 	q := CelexQuery("32016R0679", "ENG")
 	if !strings.Contains(q, `FILTER(str(?celex) = "32016R0679")`) || !strings.HasSuffix(q, "LIMIT 5") {
@@ -150,7 +165,7 @@ func TestCanada(t *testing.T) {
 	sha := strings.Repeat("ab", 20)
 	f.route("api.github.com/repos/justicecanada/laws-lois-xml/commits", fixture{ctype: "application/json",
 		body: []byte(`[{"sha":"` + sha + `","commit":{"committer":{"date":"2026-12-11T15:53:51Z"}}}]`)})
-	statute := "\ufeff" + `<?xml version="1.0" encoding="utf-8"?><Statute lims:pit-date="2026-07-18" in-force="yes" xmlns:lims="http://justice.gc.ca/lims"><Identification><LongTitle>An Act respecting the Criminal Law</LongTitle><ShortTitle status="official">Criminal Code</ShortTitle><Chapter><ConsolidatedNumber official="yes">C-46</ConsolidatedNumber></Chapter></Identification><Body><Section lims:inforce-start-date="2003-01-01"><MarginalNote>Short title</MarginalNote><Label>1</Label><Text>This Act may be cited as the <XRefExternal>Criminal Code</XRefExternal>.</Text><HistoricalNote>R.S., c. C-34, s. 1.</HistoricalNote></Section></Body></Statute>`
+	statute := "\ufeff" + `<?xml version="1.0" encoding="utf-8"?><Statute lims:pit-date="2026-07-18" in-force="yes" xmlns:lims="http://justice.gc.ca/lims"><Identification><LongTitle>An Act respecting the Criminal Law</LongTitle><ShortTitle status="official">Criminal Code</ShortTitle><Chapter><ConsolidatedNumber official="yes">C-46</ConsolidatedNumber></Chapter></Identification><Body><Section lims:inforce-start-date="2003-01-01"><MarginalNote>Short title</MarginalNote><Label>1</Label><Text>This Act may be cited as the <XRefExternal>Criminal Code</XRefExternal>.</Text><HistoricalNote>R.S., c. C-34, s. 1.</HistoricalNote></Section><Section><MarginalNote>Definitions</MarginalNote><Label>2</Label><Subsection><Label>(1)</Label><Text>In this Act,</Text><Paragraph><Label>(a)</Label><Text>first thing, and</Text><Subparagraph><Label>(i)</Label><Text>a detail;</Text></Subparagraph></Paragraph><Paragraph><Label>(b)</Label><Text>second thing.</Text></Paragraph></Subsection></Section></Body></Statute>`
 	f.route("raw.githubusercontent.com/justicecanada/laws-lois-xml/"+sha+"/eng/acts/C-46.xml", fixture{body: []byte(statute)})
 	rt := f.runtime()
 	env, err := run(t, rt, "canada", "get", "c-46", "--section", "1")
@@ -163,6 +178,13 @@ func TestCanada(t *testing.T) {
 	}
 	if !strings.Contains(env.Version, sha) {
 		t.Fatal(env.Version)
+	}
+	env, err = run(t, rt, "canada", "get", "C-46", "--section", "2", "--revision", sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dataMap(t, env)["text"]; got != "(1) In this Act,\n(a) first thing, and\n(i) a detail;\n(b) second thing." {
+		t.Fatalf("enumerators not preserved: %q", got)
 	}
 	q, _ := url.ParseQuery(f.reqs()[0].Query)
 	if q.Get("path") != "eng/acts/C-46.xml" {

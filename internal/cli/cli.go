@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/signal"
 	"strings"
 	"time"
@@ -54,10 +53,10 @@ func Main(version string, args []string, stdout, stderr io.Writer) int {
 	}
 	root, err := cache.Dir()
 	if err != nil {
-		return fail(stderr, name, fmt.Errorf("resolving cache directory: %w", err))
+		return fail(stderr, name, fmt.Errorf("resolving cache directory (set XDG_CACHE_HOME to an absolute writable path): %w", err))
 	}
 	rt := &providers.Runtime{CacheRoot: root}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()

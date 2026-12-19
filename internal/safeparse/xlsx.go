@@ -7,6 +7,13 @@ import (
 	"strings"
 )
 
+// MaxXLSXCells bounds the cells (including blank padding) a sheet may expand
+// into, and MaxXLSXRow the highest row index honored.
+const (
+	MaxXLSXCells = 2_000_000
+	MaxXLSXRow   = 1_048_576
+)
+
 // Sheet is a read-only grid of cell strings. Formulas are never evaluated:
 // only the cached value <v> (or inline/shared string) written by the producer
 // is read, and <f> elements are ignored.
@@ -124,14 +131,19 @@ func (x *XLSX) Sheet(name string) (*Sheet, error) {
 	if sd == nil {
 		return sh, nil
 	}
+	cellsAllocated := 0
 	for _, row := range sd.Elements() {
 		if row.Name != "row" {
 			continue
 		}
 		ri := len(sh.Rows) + 1
-		if r, err := strconv.Atoi(row.Attr["r"]); err == nil && r > 0 && r < 1_100_000 {
+		if r, err := strconv.Atoi(row.Attr["r"]); err == nil && r > 0 {
 			ri = r
 		}
+		if ri > MaxXLSXRow || ri < len(sh.Rows) {
+			return nil, fmt.Errorf("%w: xlsx row index %d", ErrLimit, ri)
+		}
+		cellsAllocated += ri - len(sh.Rows) // nil row headers count toward the cap
 		for len(sh.Rows) < ri {
 			sh.Rows = append(sh.Rows, nil)
 		}
@@ -147,8 +159,12 @@ func (x *XLSX) Sheet(name string) (*Sheet, error) {
 					col = ci
 				}
 			}
-			if col > 16384 {
-				return nil, fmt.Errorf("%w: xlsx column", ErrLimit)
+			if col > 16384 || col < next {
+				return nil, fmt.Errorf("%w: xlsx column order", ErrLimit)
+			}
+			cellsAllocated += col + 1 - len(cells)
+			if cellsAllocated > MaxXLSXCells {
+				return nil, fmt.Errorf("%w: xlsx sheet exceeds %d cells", ErrLimit, MaxXLSXCells)
 			}
 			for len(cells) <= col {
 				cells = append(cells, "")

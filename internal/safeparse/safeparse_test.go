@@ -179,3 +179,31 @@ func TestColIndex(t *testing.T) {
 		t.Error("digits only accepted")
 	}
 }
+
+func TestXLSXCellCap(t *testing.T) {
+	var rows strings.Builder
+	for r := 1; r <= 130; r++ {
+		fmt.Fprintf(&rows, `<row r="%d"><c r="XFD%d"><v>1</v></c></row>`, r, r)
+	}
+	files := map[string][]byte{
+		"xl/workbook.xml":            []byte(`<workbook xmlns:r="r"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`),
+		"xl/_rels/workbook.xml.rels": []byte(`<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`),
+		"xl/worksheets/sheet1.xml":   []byte(`<worksheet><sheetData>` + rows.String() + `</sheetData></worksheet>`),
+	}
+	x, err := OpenXLSX(mkzip(t, files, zip.Deflate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.Sheet("S"); !errors.Is(err, ErrLimit) {
+		t.Fatalf("sparse far-column sheet not capped: %v", err)
+	}
+	big := map[string][]byte{}
+	for k, v := range files {
+		big[k] = v
+	}
+	big["xl/worksheets/sheet1.xml"] = []byte(`<worksheet><sheetData><row r="2000000"><c r="A2000000"><v>1</v></c></row></sheetData></worksheet>`)
+	x, _ = OpenXLSX(mkzip(t, big, zip.Deflate))
+	if _, err := x.Sheet("S"); !errors.Is(err, ErrLimit) {
+		t.Fatalf("huge row index not capped: %v", err)
+	}
+}

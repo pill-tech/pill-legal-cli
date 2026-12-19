@@ -170,7 +170,9 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > MaxRedirects {
 		return &Error{Code: "policy", Message: fmt.Sprintf("more than %d redirects", MaxRedirects)}
 	}
-	if req.Method != http.MethodGet {
+	// Check the original method: net/http rewrites a 303 after POST to GET
+	// before calling CheckRedirect, and a POST must never follow a redirect.
+	if via[0].Method != http.MethodGet || req.Method != http.MethodGet {
 		return &Error{Code: "policy", Message: "redirect of non-GET request refused"}
 	}
 	if err := c.CheckURL(req.URL); err != nil {
@@ -200,6 +202,8 @@ func dialControl(network, address string, _ syscall.RawConn) error {
 	return nil
 }
 
+var _, nat64WellKnown, _ = net.ParseCIDR("64:ff9b::/96")
+
 var blockedNets = func() []*net.IPNet {
 	var out []*net.IPNet
 	for _, s := range []string{
@@ -223,6 +227,12 @@ var blockedNets = func() []*net.IPNet {
 func BlockedIP(ip net.IP) bool {
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
+	}
+	// RFC 6052 well-known NAT64 prefix: judge the embedded IPv4 address, so
+	// public IPv4 stays reachable over NAT64 while 64:ff9b::127.0.0.1 or
+	// 64:ff9b::169.254.169.254 stay blocked.
+	if len(ip) == net.IPv6len && nat64WellKnown.Contains(ip) {
+		return BlockedIP(net.IPv4(ip[12], ip[13], ip[14], ip[15]).To4())
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
@@ -268,8 +278,9 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, hdr
 	}
 	resp, err := c.roundTrip(ctx, method, u, body, hdr)
 	var ra time.Duration
+	quota := false
 	if resp != nil {
-		ra = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		ra, quota = cooldown(resp.Status, resp.Header, time.Now())
 	}
 	release(ra)
 	if err != nil {
@@ -277,6 +288,10 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, hdr
 	}
 	if method == http.MethodPost && c.policy.AcceptEmpty202POST && resp.Status == http.StatusAccepted {
 		return resp, nil
+	}
+	if quota {
+		return resp, &Error{Code: "rate_limited", Status: resp.Status, RetryAfter: ra,
+			Message: fmt.Sprintf("provider API quota exhausted (HTTP %d, X-RateLimit-Remaining: 0); retry after %s", resp.Status, ra.Round(time.Second)), URL: resp.URL}
 	}
 	return resp, checkStatus(resp, ra)
 }
@@ -403,20 +418,62 @@ func isChallenge(r *Response) bool {
 	return false
 }
 
+// MaxRetryAfter caps any provider-requested cool-down.
+const MaxRetryAfter = time.Hour
+
+func clampWait(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	if d > MaxRetryAfter {
+		return MaxRetryAfter
+	}
+	return d
+}
+
 func parseRetryAfter(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0
 	}
-	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if n <= 0 {
+			return 0
+		}
+		if n > int64(MaxRetryAfter/time.Second) {
+			return MaxRetryAfter
+		}
 		return time.Duration(n) * time.Second
 	}
+	if len(v) > 0 && v[0] >= '0' && v[0] <= '9' && strings.Trim(v, "0123456789") == "" {
+		return MaxRetryAfter // numeric but overflowing int64
+	}
 	if t, err := http.ParseTime(v); err == nil {
-		if d := t.Sub(now); d > 0 {
-			return d
-		}
+		return clampWait(t.Sub(now))
 	}
 	return 0
+}
+
+// cooldown derives the wait a response asks for: Retry-After, or for a
+// GitHub-style exhausted quota (403/429 with X-RateLimit-Remaining: 0) the
+// X-RateLimit-Reset epoch. Always clamped to MaxRetryAfter.
+func cooldown(status int, h http.Header, now time.Time) (time.Duration, bool) {
+	ra := parseRetryAfter(h.Get("Retry-After"), now)
+	quota := (status == http.StatusForbidden || status == http.StatusTooManyRequests) &&
+		strings.TrimSpace(h.Get("X-RateLimit-Remaining")) == "0"
+	if quota && ra == 0 {
+		if reset, err := strconv.ParseInt(strings.TrimSpace(h.Get("X-RateLimit-Reset")), 10, 64); err == nil && reset > 0 {
+			if reset > now.Add(MaxRetryAfter).Unix() {
+				ra = MaxRetryAfter
+			} else {
+				ra = clampWait(time.Unix(reset, 0).Sub(now))
+			}
+		}
+		if ra == 0 {
+			ra = time.Minute
+		}
+	}
+	return ra, quota
 }
 
 // scrub keeps network error text to a single line.

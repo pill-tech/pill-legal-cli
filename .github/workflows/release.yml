@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          go-version-file: go.mod
+          go-version: '1.27.5'
           cache: false
       - name: Tag matches version
         id: version
@@ -38,9 +38,11 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - name: Build archives
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          scripts/build-release.sh "${{ steps.version.outputs.version }}" dist
-          scripts/check-archives.sh "${{ steps.version.outputs.version }}" dist
+          scripts/build-release.sh "$VERSION" dist
+          scripts/check-archives.sh "$VERSION" dist
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -26,8 +26,10 @@ Every command prints one JSON envelope on stdout:
 ```
 
 Failures print `{"error":{"code","message","command","http_status","retry_after_seconds"}}`
-on stderr and exit non-zero: `2` usage, `3` network or policy, `4` upstream
-refusal (403, 429, challenge, empty 202), `5` parse or size limit, `6` not found.
+on stderr and exit non-zero: `1` internal error (for example an unwritable
+cache directory), `2` usage, `3` network or policy, `4` upstream refusal (403,
+429, challenge, empty 202, exhausted API quota), `5` parse or size limit,
+`6` not found.
 
 ## Install
 
@@ -92,6 +94,10 @@ pill-legal uruguay article 18331 2008 1
 - Requests are rate-limited per origin (default one in flight, 5 s apart),
   honor `Retry-After`, and stop on 403/429/challenges without retrying.
 - Bulk files are cached in `$XDG_CACHE_HOME/pill-legal` (or your OS cache dir).
+  Per-origin rate-limit state lives in
+  `$XDG_CACHE_HOME/pill-legal/ratelimit/<origin>.json` (last reserved start and
+  any provider cool-down, capped at one hour) with a short-lived
+  `<origin>.lock`; deleting the directory resets it.
 - See [SECURITY.md](SECURITY.md) for every outbound domain and the enforced
   safety boundaries.
 

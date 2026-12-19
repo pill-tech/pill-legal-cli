@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -292,5 +295,161 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 	if d := parseRetryAfter("soon", now); d != 0 {
 		t.Fatal(d)
+	}
+}
+
+func TestStaleLockFromKilledHolderRecovers(t *testing.T) {
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "example.com.lock")
+	// A SIGKILLed holder left its lock behind 11s ago.
+	if err := os.WriteFile(lock, []byte("999999:deadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-11 * time.Second)
+	os.Chtimes(lock, old, old)
+	l := newLimiter(dir, time.Millisecond, time.Minute, ctxSleep)
+	start := time.Now()
+	rel, err := l.acquire(context.Background(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel(0)
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("stale lock delayed acquire by %v", el)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("lock not released after use")
+	}
+}
+
+func TestFreshForeignLockWaitsThenBreaksWithinStaleWindow(t *testing.T) {
+	saved := staleLock
+	staleLock = 300 * time.Millisecond
+	defer func() { staleLock = saved }()
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "example.com.lock")
+	os.WriteFile(lock, []byte("1:live\n"), 0o600)
+	l := newLimiter(dir, time.Millisecond, time.Minute, ctxSleep)
+	start := time.Now()
+	rel, err := l.acquire(context.Background(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel(0)
+	el := time.Since(start)
+	if el < 250*time.Millisecond || el > 3*time.Second {
+		t.Fatalf("expected to wait about staleLock, waited %v", el)
+	}
+}
+
+func TestUnlockNeverRemovesAnotherHoldersLock(t *testing.T) {
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "example.com.lock")
+	ours := []byte("1:ours\n")
+	os.WriteFile(lock, []byte("2:theirs\n"), 0o600)
+	removeIfOwned(lock, ours)
+	if b, err := os.ReadFile(lock); err != nil || string(b) != "2:theirs\n" {
+		t.Fatalf("foreign lock removed or changed: %q %v", b, err)
+	}
+	os.WriteFile(lock, ours, 0o600)
+	removeIfOwned(lock, ours)
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("own lock not removed")
+	}
+}
+
+func TestLockNotHeldAcrossSleepOrRequest(t *testing.T) {
+	dir := t.TempDir()
+	l := newLimiter(dir, 400*time.Millisecond, time.Minute, ctxSleep)
+	rel, err := l.acquire(context.Background(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// While the "request" is in flight the cross-process lock must be free.
+	if _, err := os.Stat(filepath.Join(dir, "example.com.lock")); !os.IsNotExist(err) {
+		t.Fatal("lock file held during request")
+	}
+	rel(0)
+	// A second process reserves the following slot without waiting on a lock.
+	other := newLimiter(dir, 400*time.Millisecond, time.Minute, ctxSleep)
+	slot, err := other.reserve(context.Background(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Until(slot); d < 250*time.Millisecond || d > 500*time.Millisecond {
+		t.Fatalf("second reservation should be one interval out, got %v", d)
+	}
+}
+
+func TestNAT64(t *testing.T) {
+	for s, blocked := range map[string]bool{
+		"64:ff9b::93.184.216.34":   false,
+		"64:ff9b::127.0.0.1":       true,
+		"64:ff9b::169.254.169.254": true,
+		"64:ff9b::10.0.0.1":        true,
+		"64:ff9b:1::93.184.216.34": true,
+	} {
+		if got := BlockedIP(net.ParseIP(s)); got != blocked {
+			t.Errorf("%s blocked=%v want %v", s, got, blocked)
+		}
+	}
+}
+
+func TestRetryAfterClampAndQuota(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for v, want := range map[string]time.Duration{
+		"99999999999999999999999": MaxRetryAfter,
+		"9223372036854775807":     MaxRetryAfter,
+		"7200":                    MaxRetryAfter,
+		"-5":                      0,
+		now.Add(48 * time.Hour).Format(http.TimeFormat): MaxRetryAfter,
+	} {
+		if got := parseRetryAfter(v, now); got != want {
+			t.Errorf("Retry-After %q -> %v want %v", v, got, want)
+		}
+	}
+	h := http.Header{}
+	h.Set("X-RateLimit-Remaining", "0")
+	h.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(15*time.Minute).Unix(), 10))
+	if d, q := cooldown(403, h, now); !q || d != 15*time.Minute {
+		t.Fatalf("github quota: %v %v", d, q)
+	}
+	h.Set("X-RateLimit-Reset", "99999999999")
+	if d, _ := cooldown(403, h, now); d != MaxRetryAfter {
+		t.Fatalf("reset not clamped: %v", d)
+	}
+	if _, q := cooldown(200, h, now); q {
+		t.Fatal("200 treated as quota exhaustion")
+	}
+}
+
+func TestGitHubQuotaIsRateLimitedAndPersisted(t *testing.T) {
+	srv := newTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+	})
+	c := testClient(t, srv, Policy{Hosts: []string{"example.com"}, MaxWait: time.Second})
+	_, err := c.Get(context.Background(), "https://example.com/x", nil)
+	var he *Error
+	if !errors.As(err, &he) || he.Code != "rate_limited" || he.RetryAfter < 9*time.Minute {
+		t.Fatalf("quota 403: %v", err)
+	}
+	if _, err := c.Get(context.Background(), "https://example.com/x", nil); code(err) != "rate_limited" || !strings.Contains(err.Error(), "cooling down") {
+		t.Fatalf("reset not persisted into NotBefore: %v", err)
+	}
+}
+
+func TestPOSTNeverFollowsRedirect(t *testing.T) {
+	srv := newTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lawmcp" {
+			http.Redirect(w, r, "/elsewhere", http.StatusSeeOther)
+			return
+		}
+		w.Write([]byte("followed"))
+	})
+	c := testClient(t, srv, Policy{Hosts: []string{"example.com"}, PostURLs: []string{"https://example.com/lawmcp"}})
+	if _, err := c.Post(context.Background(), "https://example.com/lawmcp", []byte("{}"), nil); code(err) != "policy" {
+		t.Fatalf("303 after POST followed: %v", err)
 	}
 }

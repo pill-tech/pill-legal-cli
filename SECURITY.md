@@ -60,6 +60,8 @@ file can add a host.
 - **Public addresses only.** The dialer checks the resolved socket address and
   refuses loopback, private, link-local, CGNAT, multicast, documentation and
   cloud metadata ranges (including `169.254.169.254` and `fd00:ec2::254`).
+  Addresses in the NAT64 prefix `64:ff9b::/96` are judged by their embedded
+  IPv4 address. A POST never follows a redirect.
 - **No arbitrary inputs reach providers.** There is no URL flag, no raw SPARQL,
   OData or Lucene input, no shell execution, and no plugin loading. All
   identifiers are validated against strict patterns; free-text terms are
@@ -69,9 +71,13 @@ file can add a host.
   between request starts by default (GLEIF: 1 second, the published 60/min;
   legislation.gov.uk: 5 seconds per robots.txt; Korea MCP: 2 seconds between
   handshake messages). State is shared across concurrent processes through
-  `$XDG_CACHE_HOME/pill-legal/ratelimit`. `Retry-After` is honored; HTTP 403,
-  429, bot challenges and empty 202 responses fail closed with no retry or
-  bypass.
+  `$XDG_CACHE_HOME/pill-legal/ratelimit/<origin>.json`: each call briefly
+  takes `<origin>.lock` (a `pid:nonce` token, removed only by its owner and
+  treated as stale after 10 seconds), reserves its start slot, and releases
+  the lock before waiting or sending. `Retry-After` (and GitHub's
+  `X-RateLimit-Reset` on an exhausted quota) is honored and capped at one
+  hour; HTTP 403, 429, bot challenges and empty 202 responses fail closed with
+  no retry or bypass. Interrupt, SIGTERM and SIGHUP cancel cleanly.
 - **Parser caps.** Responses ≤ 64 MiB on the wire and ≤ 128 MiB after gzip,
   with a 200× expansion-ratio guard. ZIP archives: ≤ 2,000 entries,
   ≤ 128 MiB expanded in total, ratio guard per entry, path-traversal names
