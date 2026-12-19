@@ -14,7 +14,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -482,5 +484,41 @@ func TestGETRetriesOnceAfterConnectionReset(t *testing.T) {
 	post := testClient(t, srv, Policy{Hosts: []string{"example.com"}, PostURLs: []string{"https://example.com/always"}})
 	if _, err := post.Post(context.Background(), "https://example.com/always", []byte("{}"), nil); code(err) != "network" || atomic.LoadInt32(&hits) != 13 {
 		t.Fatalf("POST must not retry: %v hits=%d", err, hits)
+	}
+}
+
+func TestRetryDialsIPv4Only(t *testing.T) {
+	var networks []string
+	var mu sync.Mutex
+	srv := newTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Attempt") == "" {
+			w.Write([]byte("ok"))
+		}
+	})
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	addr := srv.Listener.Addr().String()
+	first := true
+	c := New(Policy{Hosts: []string{"example.com"}, MinInterval: time.Millisecond}, Options{
+		StateDir: t.TempDir(), RootCAs: pool,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			mu.Lock()
+			networks = append(networks, network)
+			f := first
+			first = false
+			mu.Unlock()
+			if f {
+				return nil, syscall.ECONNRESET
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		},
+	})
+	res, err := c.Get(context.Background(), "https://example.com/", nil)
+	if err != nil || string(res.Body) != "ok" {
+		t.Fatalf("%v", err)
+	}
+	if len(networks) != 2 || networks[0] != "tcp" || networks[1] != "tcp4" {
+		t.Fatalf("dial networks %v", networks)
 	}
 }

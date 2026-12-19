@@ -78,7 +78,8 @@ file can add a host.
   `X-RateLimit-Reset` on an exhausted quota) is honored and capped at one
   hour; HTTP 403, 429, bot challenges and empty 202 responses fail closed with
   no retry or bypass. The only retry is a single, rate-limited repeat of a GET
-  whose connection was reset or closed before a response arrived (never a
+  whose connection was reset or closed before a response arrived, dialed over
+  IPv4 (never a
   POST, never an HTTP status). Interrupt, SIGTERM and SIGHUP cancel cleanly.
 - **Parser caps.** Responses ≤ 64 MiB on the wire and ≤ 128 MiB after gzip,
   with a 200× expansion-ratio guard. ZIP archives: ≤ 2,000 entries,

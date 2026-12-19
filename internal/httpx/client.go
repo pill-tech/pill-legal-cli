@@ -99,6 +99,9 @@ type Error struct {
 	retryable  bool // connection reset/closed before any response
 }
 
+// ipv4Only marks the retry attempt's context.
+type ipv4Only struct{}
+
 // transient reports connection resets and premature closes.
 func transient(err error) bool {
 	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
@@ -123,9 +126,17 @@ func New(p Policy, o Options) *Client {
 		c.posts[u] = true
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: dialControl}
-	dial := dialer.DialContext
+	baseDial := dialer.DialContext
 	if o.DialContext != nil {
-		dial = o.DialContext
+		baseDial = o.DialContext
+	}
+	// The single transient-error retry dials IPv4 only: some providers reset
+	// IPv6 connections from some networks. Control still checks the address.
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if ctx.Value(ipv4Only{}) != nil && network == "tcp" {
+			network = "tcp4"
+		}
+		return baseDial(ctx, network, addr)
 	}
 	tr := &http.Transport{
 		Proxy:                  nil, // never route through environment proxies
@@ -293,7 +304,8 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, hdr
 		if release, err = c.lim.acquire(ctx, origin); err != nil {
 			return nil, err
 		}
-		resp, err = c.roundTrip(ctx, method, u, body, hdr)
+		c.hc.CloseIdleConnections()
+		resp, err = c.roundTrip(context.WithValue(ctx, ipv4Only{}, true), method, u, body, hdr)
 	}
 	var ra time.Duration
 	quota := false
